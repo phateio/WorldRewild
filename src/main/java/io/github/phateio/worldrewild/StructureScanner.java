@@ -66,6 +66,14 @@ final class StructureScanner {
 
     private final WorldRewild plugin;
     private final File file;
+    /**
+     * Bumped when the scanner starts recognising starts it used to miss, so a
+     * registry written by an older version gets one full rescan: an incremental
+     * scan never re-reads the chunks it already passed over. 2 = 26.4 starts
+     * without an "id" field.
+     */
+    private static final int SCAN_FORMAT = 2;
+
     private final Map<String, Entry> registry = new LinkedHashMap<>();
     private long lastScanEpochSec = 0;
     private volatile boolean scanning = false;
@@ -342,14 +350,15 @@ final class StructureScanner {
         if (!(starts instanceof Map)) {
             return;
         }
-        for (Object v : ((Map<String, Object>) starts).values()) {
-            if (!(v instanceof Map)) {
+        for (Map.Entry<String, Object> kv : ((Map<String, Object>) starts).entrySet()) {
+            if (!(kv.getValue() instanceof Map)) {
                 continue;
             }
-            Map<String, Object> start = (Map<String, Object>) v;
-            if (!(start.get("id") instanceof String id)) {
-                continue;
-            }
+            Map<String, Object> start = (Map<String, Object>) kv.getValue();
+            // Up to 26.3 every start carries its own "id" ("INVALID" for an empty
+            // one); 26.4 dropped that field, writes only real starts and keys each
+            // by its structure id.
+            String id = start.get("id") instanceof String s ? s : kv.getKey();
             String shortId = id.substring(id.indexOf(':') + 1);
             if (!types.contains(shortId)) {
                 continue;
@@ -399,9 +408,18 @@ final class StructureScanner {
         if (!file.exists()) {
             return;
         }
+        int format = 1;
         try (BufferedReader br = new BufferedReader(new FileReader(file))) {
             String line;
             while ((line = br.readLine()) != null) {
+                if (line.startsWith("#scanFormat=")) {
+                    try {
+                        format = Integer.parseInt(line.substring(12).trim());
+                    } catch (NumberFormatException ignored) {
+                        // treat as outdated
+                    }
+                    continue;
+                }
                 if (line.startsWith("#lastScan=")) {
                     try {
                         lastScanEpochSec = Long.parseLong(line.substring(10).trim());
@@ -425,10 +443,16 @@ final class StructureScanner {
         } catch (Exception e) {
             plugin.getLogger().warning("Failed to load structures.tsv: " + e);
         }
+        if (format < SCAN_FORMAT && lastScanEpochSec != 0) {
+            lastScanEpochSec = 0; // neverScanned() -> the next scan is a full one
+            plugin.getLogger().info("structures.tsv predates scan format " + SCAN_FORMAT
+                    + "; the next structure scan will be a full rescan (registry kept).");
+        }
     }
 
     private void save() {
         try (PrintWriter pw = new PrintWriter(new FileWriter(file))) {
+            pw.println("#scanFormat=" + SCAN_FORMAT);
             pw.println("#lastScan=" + lastScanEpochSec);
             for (Entry e : registry.values()) {
                 pw.println(String.join("\t", e.world, e.type,
