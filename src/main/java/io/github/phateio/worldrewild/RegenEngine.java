@@ -930,14 +930,21 @@ public final class RegenEngine {
     /**
      * Whether slot {@code i}'s stored chunk has reached {@code minecraft:full}. An
      * unreadable payload (torn by a concurrent save, or an oversized external one)
-     * counts as full so it keeps the old behaviour of being swept.
+     * counts as full so it keeps the old behaviour of being swept. Minecraft 26.4
+     * renamed the tag {@code Status} to {@code status}; chunks not re-saved since an
+     * upgrade still carry the old name, so both are read.
      */
     private static boolean isFullChunk(RandomAccessFile raf, byte[] header, int i) {
         int b = i * 4;
         int off = ((header[b] & 0xFF) << 16) | ((header[b + 1] & 0xFF) << 8) | (header[b + 2] & 0xFF);
         try {
             byte[] data = StructureScanner.readChunk(raf, off, header[b + 3] & 0xFF);
-            return data == null || "minecraft:full".equals(Nbt.read(data).get("Status"));
+            if (data == null) {
+                return true;
+            }
+            Map<String, Object> root = Nbt.read(data);
+            Object status = root.containsKey("status") ? root.get("status") : root.get("Status");
+            return "minecraft:full".equals(status);
         } catch (IOException e) {
             return true;
         }
